@@ -1,0 +1,182 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<title>Rathole 配置生成器（多服务联动）</title>
+<style>
+body { font-family: Arial, sans-serif; margin: 20px; }
+h1 { text-align: center; }
+section { border: 1px solid #ccc; padding: 20px; margin-bottom: 20px; border-radius: 8px; }
+label { display: block; margin-top: 10px; }
+input[type="text"], input[type="number"] { width: 300px; padding: 5px; }
+textarea { width: 100%; height: 250px; margin-top: 10px; }
+button { margin-top: 10px; padding: 5px 10px; }
+.service-block { border: 1px dashed #999; padding: 10px; margin-top: 10px; border-radius: 6px; }
+.remove-btn { color: red; cursor: pointer; margin-left: 10px; }
+</style>
+</head>
+<body>
+
+<h1>Rathole 配置生成器（多服务联动）</h1>
+
+<section>
+<h2>选择模式</h2>
+<label>
+<input type="radio" name="mode" value="simple" checked> 精简模式
+</label>
+<label>
+<input type="radio" name="mode" value="full"> 完整模式
+</label>
+</section>
+
+<section>
+<h2>客户端服务配置</h2>
+<div id="client-services"></div>
+<button onclick="addClientService('my_nas_ssh')">添加客户端服务</button>
+</section>
+
+<section>
+<h2>服务器服务配置</h2>
+<div id="server-services"></div>
+<button onclick="addServerService('my_nas_ssh')">添加服务器服务</button>
+</section>
+
+<section>
+<h2>全局设置</h2>
+<label>客户端远程服务器地址：
+<input type="text" id="global_c_remote_addr" value="1.1.1.1:48811">
+</label>
+<label>服务器监听地址：
+<input type="text" id="global_s_bind_addr" value="0.0.0.0:48811">
+</label>
+</section>
+
+<section>
+<button onclick="generateConfig()">生成配置</button>
+<button onclick="downloadConfig()">下载配置文件</button>
+<h3>生成的配置：</h3>
+<textarea id="output" readonly></textarea>
+</section>
+
+<script>
+const modeRadios = document.getElementsByName('mode');
+modeRadios.forEach(r => r.addEventListener('change', toggleMode));
+
+function toggleMode() {
+  const mode = document.querySelector('input[name="mode"]:checked').value;
+}
+
+// 联动服务名函数
+function linkServiceName(c_input, s_input) {
+  c_input.addEventListener('input', ()=>{ s_input.value = c_input.value; });
+  s_input.addEventListener('input', ()=>{ c_input.value = s_input.value; });
+}
+
+// 动态增加客户端服务
+function addClientService(name='', token='goodboy', local_addr='192.168.2.173:5005', retry=3, timeout=10) {
+  const mode = document.querySelector('input[name="mode"]:checked').value;
+  const div = document.createElement('div');
+  div.className = 'service-block';
+  div.innerHTML = `
+    <label>服务名称：<input type="text" class="c_service_name" value="${name}"></label>
+    <label>Token：<input type="text" class="c_token" value="${token}"></label>
+    <label>本地服务地址：<input type="text" class="c_local_addr" value="${local_addr}"></label>
+    ${mode==='full'?`<label>重试次数：<input type="number" class="c_retry" value="${retry}"></label>
+    <label>连接超时（秒）：<input type="number" class="c_timeout" value="${timeout}"></label>`:''}
+    <span class="remove-btn" onclick="removeService(this)">删除</span>
+  `;
+  document.getElementById('client-services').appendChild(div);
+
+  // 自动添加对应服务器服务，并联动
+  addServerService(name);
+  const c_input = div.querySelector('.c_service_name');
+  const s_input = document.getElementById('server-services').lastElementChild.querySelector('.s_service_name');
+  linkServiceName(c_input, s_input);
+}
+
+// 动态增加服务器服务
+function addServerService(name='', token='goodboy', bind_port='48822', max_conn=50, tls=false) {
+  const mode = document.querySelector('input[name="mode"]:checked').value;
+  const div = document.createElement('div');
+  div.className = 'service-block';
+  div.innerHTML = `
+    <label>服务名称：<input type="text" class="s_service_name" value="${name}"></label>
+    <label>Token：<input type="text" class="s_token" value="${token}"></label>
+    <label>暴露端口：<input type="text" class="s_bind_port" value="${bind_port}"></label>
+    ${mode==='full'?`<label>最大并发连接：<input type="number" class="s_max_conn" value="${max_conn}"></label>
+    <label>启用 TLS：
+      <select class="s_tls"><option value="false"${tls?'':' selected'}>false</option><option value="true"${tls?' selected':''}>true</option></select>
+    </label>`:''}
+    <span class="remove-btn" onclick="removeService(this)">删除</span>
+  `;
+  document.getElementById('server-services').appendChild(div);
+}
+
+// 删除服务函数
+function removeService(el) {
+  const index = Array.from(el.parentElement.parentElement.children).indexOf(el.parentElement);
+  el.parentElement.remove();
+  // 同步删除对应另一端服务
+  const clientServices = document.querySelectorAll('#client-services .service-block');
+  const serverServices = document.querySelectorAll('#server-services .service-block');
+  if(clientServices.length > serverServices.length) serverServices[index].remove();
+  if(serverServices.length > clientServices.length) clientServices[index].remove();
+}
+
+// 初始化默认服务
+addClientService('my_nas_ssh');
+
+function generateConfig() {
+  const mode = document.querySelector('input[name="mode"]:checked').value;
+  let clientToml = `[client]\nremote_addr = "${document.getElementById('global_c_remote_addr').value}"\n\n`;
+  let serverToml = `[server]\nbind_addr = "${document.getElementById('global_s_bind_addr').value}"\n\n`;
+
+  document.querySelectorAll('#client-services .service-block').forEach(div=>{
+    const name = div.querySelector('.c_service_name').value;
+    const token = div.querySelector('.c_token').value;
+    const local_addr = div.querySelector('.c_local_addr').value;
+    clientToml += `[client.services.${name}]\n`;
+    clientToml += `token = "${token}"\n`;
+    clientToml += `local_addr = "${local_addr}"\n`;
+    if(mode==='full') {
+      const retry = div.querySelector('.c_retry').value;
+      const timeout = div.querySelector('.c_timeout').value;
+      clientToml += `retry = ${retry}\n`;
+      clientToml += `timeout = ${timeout}\n`;
+    }
+    clientToml += '\n';
+  });
+
+  document.querySelectorAll('#server-services .service-block').forEach(div=>{
+    const name = div.querySelector('.s_service_name').value;
+    const token = div.querySelector('.s_token').value;
+    const bind_port = div.querySelector('.s_bind_port').value;
+    serverToml += `[server.services.${name}]\n`;
+    serverToml += `token = "${token}"\n`;
+    serverToml += `bind_addr = "0.0.0.0:${bind_port}"\n`;
+    if(mode==='full') {
+      const max_conn = div.querySelector('.s_max_conn').value;
+      const tls = div.querySelector('.s_tls').value;
+      serverToml += `max_conn = ${max_conn}\n`;
+      serverToml += `tls = ${tls}\n`;
+    }
+    serverToml += '\n';
+  });
+
+  document.getElementById('output').value = `# client.toml\n${clientToml}# server.toml\n${serverToml}`;
+}
+
+function downloadConfig() {
+  const text = document.getElementById('output').value;
+  const blob = new Blob([text], {type: "text/plain;charset=utf-8"});
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = 'rathole_config.toml';
+  a.click();
+  URL.revokeObjectURL(url);
+}
+</script>
+
+</body>
+</html>
